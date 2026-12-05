@@ -79,10 +79,7 @@
 </main>
 
 <script type="module">
-import { FilesetResolver, HandLandmarker } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs";
-
-const WASM  = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm";
-const MODEL = "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task";
+import { startHands, drawVideo, BONES, dist } from "/te-yomi/te-yomi.js";
 
 // ---- ギターの設定 ----
 // 弦は上から 6弦(低いE) → 1弦(高いE)。数字はフレット、-1 は鳴らさない弦
@@ -103,14 +100,12 @@ const KEYS = {
   g: ["G", "D", "Em", "C", "Am"],
   d: ["D", "A", "Bm", "G", "E"],
 };
-const BONES = [[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[5,9],[9,10],[10,11],[11,12],
-               [9,13],[13,14],[14,15],[15,16],[13,17],[17,18],[18,19],[19,20],[0,17]];
 
 const $ = id => document.getElementById(id);
 const video = $("video"), view = $("view"), ctx = view.getContext("2d");
 
-let landmarker = null, W = 640, H = 480;
-let lastVideoTime = -1, result = null;
+let W = 640, H = 480;
+let seen = [];                           // いま見えている手（部品から毎回受け取る）
 let keyName = "c", chordIdx = 0, muted = false;
 let countCand = -1, countFrames = 0;
 let side = null;                         // 各弦に対して指先が上(-1)か下(1)か
@@ -230,60 +225,32 @@ function dampAll() {
 }
 
 // ---- AIの準備とカメラ ----
-async function createLandmarker() {
-  const vision = await FilesetResolver.forVisionTasks(WASM);
-  for (const delegate of ["GPU", "CPU"]) {
-    try {
-      return await HandLandmarker.createFromOptions(vision, {
-        baseOptions: { modelAssetPath: MODEL, delegate },
-        runningMode: "VIDEO",
-        numHands: 2
-      });
-    } catch (e) { console.warn(delegate + " で失敗", e); }
-  }
-  throw new Error("AIモデルを読み込めませんでした");
-}
-
 $("startBtn").onclick = async () => {
   $("startBtn").disabled = true;
   try {
     setupAudio();                       // 音はボタンを押した瞬間に準備する必要がある
     await actx.resume();
-    $("msg").textContent = "AIモデルを読み込み中…";
-    landmarker = await createLandmarker();
-    $("msg").textContent = "カメラを起動中…";
-    const stream = await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: "user", width: { ideal: 640 }, height: { ideal: 480 } }, audio: false
-    });
-    video.srcObject = stream;
-    await video.play();
-    W = video.videoWidth; H = video.videoHeight;
+    const te = await startHands({ video, hands: 2, onStatus: t => $("msg").textContent = t, onFrame });
+    W = te.width; H = te.height;
     view.width = W; view.height = H;
     $("stage").style.aspectRatio = W + " / " + H;
     // よく使う音を先に作っておく
     Object.values(SHAPES).forEach(s => s.forEach((f, i) => { if (f >= 0) stringBuffer(OPEN[i] + f); }));
     $("overlay").style.display = "none";
-    requestAnimationFrame(loop);
   } catch (e) {
     console.error(e);
-    $("msg").textContent = "起動できませんでした：" + (e.message || e) + (navigator.onLine ? "" : "　いまは電波がないようです。一度ネットにつながる所で「はじめる」を押すと、次からは電波がなくても動きます。");
+    $("msg").textContent = e.message;
     $("startBtn").disabled = false;
   }
 };
 
-function loop() {
-  if (video.readyState >= 2 && video.currentTime !== lastVideoTime) {
-    lastVideoTime = video.currentTime;
-    result = landmarker.detectForVideo(video, performance.now());
-    process();
-  }
+function onFrame(hands, { fresh }) {
+  seen = hands;
+  if (fresh) process();
   render();
-  requestAnimationFrame(loop);
 }
 
 // ---- 手の判定 ----
-const pt = lm => ({ x: (1 - lm.x) * W, y: lm.y * H });
-const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
 const stringY = i => H * (0.40 + i * 0.045);
 
 function countFingers(p) {
@@ -301,7 +268,7 @@ let chordHand = null, strumHand = null;
 function assignHands(hands) {
   chordHand = strumHand = null;
   const lefty = $("lefty").checked;
-  const list = hands.map(h => h.map(pt)).sort((a, b) => a[9].x - b[9].x);
+  const list = hands.map(h => h.p).sort((a, b) => a[9].x - b[9].x);
   if (list.length >= 2) {
     chordHand = lefty ? list[list.length - 1] : list[0];
     strumHand = lefty ? list[0] : list[list.length - 1];
@@ -312,8 +279,7 @@ function assignHands(hands) {
 }
 
 function process() {
-  const hands = (result && result.landmarks) || [];
-  assignHands(hands);
+  assignHands(seen);
 
   // コードの手：指の本数が数フレーム続いたら確定
   if (chordHand) {
@@ -359,10 +325,7 @@ function process() {
 
 // ---- 描画 ----
 function render() {
-  ctx.save();
-  ctx.translate(W, 0); ctx.scale(-1, 1);
-  ctx.drawImage(video, 0, 0, W, H);
-  ctx.restore();
+  drawVideo(ctx, video, { dim: 0 });
   ctx.fillStyle = "rgba(10,6,2,0.45)";
   ctx.fillRect(0, 0, W, H);
 
