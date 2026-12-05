@@ -75,26 +75,17 @@
 </main>
 
 <script type="module">
-import { FilesetResolver, HandLandmarker } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs";
+import { startHands, drawVideo, drawHand, drawRing, pinchPoint, isFist, Pinch, Follow, Hold } from "/te-yomi/te-yomi.js";
 
-const WASM  = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm";
-const MODEL = "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task";
-
-// 手の21点をつなぐ線
-const BONES = [[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[5,9],[9,10],[10,11],[11,12],
-               [9,13],[13,14],[14,15],[15,16],[13,17],[17,18],[18,19],[19,20],[0,17]];
 const COLORS = ["#4fc3f7","#ff6b6b","#ffd54f","#81c784","#ffffff"];
 
 const $ = id => document.getElementById(id);
 const video = $("video"), view = $("view"), ctx = view.getContext("2d");
 const ink = document.createElement("canvas"), ictx = ink.getContext("2d");
 
-let landmarker = null, W = 640, H = 480;
-let color = COLORS[0];
-let lastVideoTime = -1, result = null;
-let pinching = false, prev = null, cursor = null;
-let fistStart = 0;
-let frames = 0, fpsT = performance.now();
+let color = COLORS[0], te = null;
+const pinch = new Pinch(), pen = new Follow(0.5), fist = new Hold(1000);
+let prev = null;
 
 // 色ボタン
 COLORS.forEach((c, i) => {
@@ -110,7 +101,7 @@ COLORS.forEach((c, i) => {
   $("colors").appendChild(b);
 });
 
-$("clearBtn").onclick = () => ictx.clearRect(0, 0, W, H);
+$("clearBtn").onclick = () => ictx.clearRect(0, 0, ink.width, ink.height);
 $("saveBtn").onclick = () => {
   view.toBlob(blob => {
     const a = document.createElement("a");
@@ -121,105 +112,35 @@ $("saveBtn").onclick = () => {
   });
 };
 
-$("startBtn").onclick = start;
-
-async function createLandmarker() {
-  const vision = await FilesetResolver.forVisionTasks(WASM);
-  for (const delegate of ["GPU", "CPU"]) {
-    try {
-      return await HandLandmarker.createFromOptions(vision, {
-        baseOptions: { modelAssetPath: MODEL, delegate },
-        runningMode: "VIDEO",
-        numHands: 2
-      });
-    } catch (e) { console.warn(delegate + " で失敗", e); }
-  }
-  throw new Error("AIモデルを読み込めませんでした");
-}
-
-async function start() {
+$("startBtn").onclick = async () => {
   $("startBtn").disabled = true;
   try {
-    $("msg").textContent = "AIモデルを読み込み中…";
-    landmarker = await createLandmarker();
-
-    $("msg").textContent = "カメラを起動中…";
-    const stream = await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: "user", width: { ideal: 640 }, height: { ideal: 480 } },
-      audio: false
-    });
-    video.srcObject = stream;
-    await video.play();
-
-    W = video.videoWidth; H = video.videoHeight;
-    view.width = ink.width = W;
-    view.height = ink.height = H;
-    $("stage").style.aspectRatio = W + " / " + H;
+    te = await startHands({ video, hands: 2, onStatus: t => $("msg").textContent = t, onFrame: render });
+    view.width = ink.width = te.width;
+    view.height = ink.height = te.height;
+    $("stage").style.aspectRatio = te.width + " / " + te.height;
     ictx.lineCap = "round"; ictx.lineJoin = "round";
-
     $("overlay").style.display = "none";
-    requestAnimationFrame(loop);
   } catch (e) {
-    console.error(e);
-    $("msg").textContent = "起動できませんでした：" + (e.message || e) + (navigator.onLine ? "" : "　いまは電波がないようです。一度ネットにつながる所で「はじめる」を押すと、次からは電波がなくても動きます。");
+    $("msg").textContent = e.message;
     $("startBtn").disabled = false;
   }
-}
+};
 
-function loop() {
-  if (video.readyState >= 2 && video.currentTime !== lastVideoTime) {
-    lastVideoTime = video.currentTime;
-    result = landmarker.detectForVideo(video, performance.now());
-    frames++;
-  }
-  render();
-  const now = performance.now();
-  if (now - fpsT > 1000) {
-    $("sFps").textContent = Math.round(frames * 1000 / (now - fpsT)) + " fps";
-    frames = 0; fpsT = now;
-  }
-  requestAnimationFrame(loop);
-}
-
-// 画面は鏡写しにするので x を反転
-const pt = lm => ({ x: (1 - lm.x) * W, y: lm.y * H });
-const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
-
-function isFist(p) {
-  // 人差し指〜小指の先が、第2関節より手首に近ければ「曲げている」
-  return [[8,6],[12,10],[16,14],[20,18]].every(([tip, pip]) => dist(p[tip], p[0]) < dist(p[pip], p[0]));
-}
-
-function render() {
-  // カメラ映像（鏡写し・少し暗く）
-  ctx.save();
-  ctx.translate(W, 0); ctx.scale(-1, 1);
-  ctx.drawImage(video, 0, 0, W, H);
-  ctx.restore();
-  ctx.fillStyle = "rgba(0,0,0,0.35)";
-  ctx.fillRect(0, 0, W, H);
-
-  const hands = (result && result.landmarks) || [];
+function render(hands, { width: W }) {
+  drawVideo(ctx, video);
   $("sHands").textContent = hands.length + " 本";
+  if (te) $("sFps").textContent = te.fps + " fps";
 
   let pose = "手が見えません";
 
   if (hands.length) {
-    const p = hands[0].map(pt);
-    const size = dist(p[0], p[9]);              // 手の大きさ（手首〜中指の付け根）
-    const ratio = dist(p[4], p[8]) / size;       // つまみ具合
-    const fist = isFist(p);
+    const p = hands[0].p;
+    const isGu = isFist(p);
+    const drawing = isGu ? (pinch.reset(), false) : pinch.update(p);
+    const cursor = pen.update(pinchPoint(p));   // ペン先 = 親指と人差し指の中間
 
-    // 少し余裕を持たせて判定がチカチカしないようにする
-    if (fist) pinching = false;
-    else if (!pinching && ratio < 0.30) pinching = true;
-    else if (pinching && ratio > 0.45) pinching = false;
-
-    // ペン先 = 親指と人差し指の中間（なめらかに追従）
-    const target = { x: (p[4].x + p[8].x) / 2, y: (p[4].y + p[8].y) / 2 };
-    cursor = cursor ? { x: cursor.x + (target.x - cursor.x) * 0.5, y: cursor.y + (target.y - cursor.y) * 0.5 } : target;
-
-    if (pinching) {
+    if (drawing) {
       if (prev) {
         ictx.strokeStyle = color;
         ictx.lineWidth = Math.max(4, W * 0.012);
@@ -232,58 +153,34 @@ function render() {
       pose = "描いています";
     } else {
       prev = null;
-      pose = fist ? "グー" : "ペンを上げています";
+      pose = isGu ? "グー" : "ペンを上げています";
     }
 
-    // グー1秒で全消し
-    if (fist) {
-      if (!fistStart) fistStart = performance.now();
-      const t = (performance.now() - fistStart) / 1000;
-      drawRing(p[9], Math.min(t, 1));
-      if (t >= 1) { ictx.clearRect(0, 0, W, H); fistStart = performance.now() + 1e9; pose = "消しました"; }
-    } else {
-      fistStart = 0;
-    }
+    // グー1秒で全消し（手を開くまでは次を消さない）
+    const t = fist.update(isGu);
+    if (!fist.done || fist.fired) drawRing(ctx, p[9], t);
+    if (fist.fired) { ictx.clearRect(0, 0, ink.width, ink.height); pose = "消しました"; }
   } else {
-    pinching = false; prev = null; cursor = null; fistStart = 0;
+    pinch.reset(); pen.reset(); fist.reset(); prev = null;
   }
 
   // 描いた線
   ctx.drawImage(ink, 0, 0);
 
   // 手の骨格
-  hands.forEach((h, i) => {
-    const p = h.map(pt);
-    ctx.strokeStyle = i === 0 ? "rgba(79,195,247,0.9)" : "rgba(200,200,200,0.7)";
-    ctx.lineWidth = Math.max(2, W * 0.004);
-    ctx.beginPath();
-    BONES.forEach(([a, b]) => { ctx.moveTo(p[a].x, p[a].y); ctx.lineTo(p[b].x, p[b].y); });
-    ctx.stroke();
-    ctx.fillStyle = "#fff";
-    p.forEach(q => { ctx.beginPath(); ctx.arc(q.x, q.y, Math.max(2.5, W * 0.005), 0, Math.PI * 2); ctx.fill(); });
-  });
+  hands.forEach((h, i) => drawHand(ctx, h.p, { color: i === 0 ? "rgba(79,195,247,0.9)" : "rgba(200,200,200,0.7)" }));
 
   // ペン先カーソル
-  if (cursor) {
+  if (pen.pos) {
     ctx.beginPath();
-    ctx.arc(cursor.x, cursor.y, Math.max(8, W * 0.018), 0, Math.PI * 2);
+    ctx.arc(pen.pos.x, pen.pos.y, Math.max(8, W * 0.018), 0, Math.PI * 2);
     ctx.lineWidth = 3;
     ctx.strokeStyle = color;
-    if (pinching) { ctx.fillStyle = color; ctx.fill(); }
+    if (pinch.active) { ctx.fillStyle = color; ctx.fill(); }
     ctx.stroke();
   }
 
   $("sPose").textContent = pose;
-}
-
-function drawRing(center, progress) {
-  if (progress <= 0) return;
-  const r = Math.max(24, W * 0.06);
-  ctx.beginPath();
-  ctx.arc(center.x, center.y, r, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * progress);
-  ctx.lineWidth = 6;
-  ctx.strokeStyle = "#ff6b6b";
-  ctx.stroke();
 }
 // 一度ネットのある所で動かせば、次からは電波のない所でも動くようにする（部品の保存は sw.js）
 if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost")) navigator.serviceWorker.register("sw.js").catch(() => {});
