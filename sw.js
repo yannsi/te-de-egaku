@@ -1,6 +1,6 @@
 // 手で描く・空中ギター・紙のピアノ・空中ボタン：電波のない所でも動くように、ページと「手を読み取る部品」を端末に保存する
 // 部品（十数MB）は外のサーバーにあるので、一度ネットのある所で「はじめる」を押したときに保存される
-const VERSION = "te-de-egaku-v3";
+const VERSION = "te-de-egaku-v4";
 const PARTS = "te-de-egaku-parts-0.10.14";   // 手を読み取る部品（MediaPipe 0.10.14 とモデル）。版が変わるまで使い回す
 const FONTS = "te-de-egaku-fonts";
 const CORE = ["./", "./index.html", "./guitar/", "./guitar/index.html", "./paper/", "./paper/index.html", "./paper/print.html", "./button/", "./button/index.html", "/te-yomi/te-yomi.js"];   // 手を読む部品（yannsi/te-yomi）

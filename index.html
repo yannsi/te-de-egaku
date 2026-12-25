@@ -85,7 +85,7 @@ const ink = document.createElement("canvas"), ictx = ink.getContext("2d");
 
 let color = COLORS[0], te = null;
 const pinch = new Pinch(), pen = new Follow(0.5), fist = new Hold(1000);
-let prev = null;
+let prev = null, palm = null;   // palm：いま描いている手の、手のひらの位置
 
 // 色ボタン
 COLORS.forEach((c, i) => {
@@ -134,8 +134,17 @@ function render(hands, { width: W }) {
 
   let pose = "手が見えません";
 
+  // 両手が映ると手の並び順が入れ替わることがあるので、番号ではなく「さっきの手にいちばん近い手」を描く手にする
+  let active = 0;
+  if (hands.length && palm) {
+    const far = h => Math.hypot(h.p[9].x - palm.x, h.p[9].y - palm.y);
+    hands.forEach((h, i) => { if (far(h) < far(hands[active])) active = i; });
+    if (far(hands[active]) > W * 0.25) { pinch.reset(); pen.reset(); fist.reset(); prev = null; }   // 別の手になったら、線をつながない
+  }
+
   if (hands.length) {
-    const p = hands[0].p;
+    const p = hands[active].p;
+    palm = { x: p[9].x, y: p[9].y };
     const isGu = isFist(p);
     const drawing = isGu ? (pinch.reset(), false) : pinch.update(p);
     const cursor = pen.update(pinchPoint(p));   // ペン先 = 親指と人差し指の中間
@@ -161,14 +170,14 @@ function render(hands, { width: W }) {
     if (!fist.done || fist.fired) drawRing(ctx, p[9], t);
     if (fist.fired) { ictx.clearRect(0, 0, ink.width, ink.height); pose = "消しました"; }
   } else {
-    pinch.reset(); pen.reset(); fist.reset(); prev = null;
+    pinch.reset(); pen.reset(); fist.reset(); prev = null; palm = null;
   }
 
   // 描いた線
   ctx.drawImage(ink, 0, 0);
 
   // 手の骨格
-  hands.forEach((h, i) => drawHand(ctx, h.p, { color: i === 0 ? "rgba(79,195,247,0.9)" : "rgba(200,200,200,0.7)" }));
+  hands.forEach((h, i) => drawHand(ctx, h.p, { color: i === active ? "rgba(79,195,247,0.9)" : "rgba(200,200,200,0.7)" }));
 
   // ペン先カーソル
   if (pen.pos) {
